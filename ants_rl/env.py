@@ -20,7 +20,20 @@ split into train/test by a hash of the layout itself (``maze.layout_split``),
 so held-out evaluation layouts are guaranteed never to occur in training.
 
 An episode can be pinned exactly with
-``env.reset(options={"maze_seed": s, "placement_seed": p})``.
+``env.reset(options={"maze_seed": s, "placement_seed": p})``. A pinned episode
+always uses the base ``width`` x ``height`` (or ``options["size"] = (w, h)``),
+so evaluation never depends on ``size_range``.
+
+Optional observation extras (all off by default, so existing runs are unchanged)
+-------------------------------------------------------------------------------
+* ``visited_channel``: a 4th channel holding the ant's own visit count for each
+  cell in the window, ``min(count, 3) / 3`` (an egocentric map of where it has
+  been; walls and out-of-bounds are 0).
+* ``prev_action``: four constant channels, a one-hot of the previous action
+  (all zero on the first step); gives the heading that wall following needs.
+* ``size_range = (lo, hi)``: every training episode draws ``width`` and
+  ``height`` independently from the odd integers in ``[lo, hi]``
+  (procedural layouts only, ``n_train_mazes = 0``).
 
 Rewards
 -------
@@ -104,9 +117,23 @@ class AntMazeEnv(gym.Env):
         reward: dict | str | None = "pbrs",
         gamma: float = 0.99,
         render_mode: str | None = None,
+        visited_channel: bool = False,
+        prev_action: bool = False,
+        size_range: tuple[int, int] | list[int] | None = None,
     ):
         super().__init__()
         self.width, self.height = width, height
+        self.base_width, self.base_height = width, height
+        self.visited_channel = bool(visited_channel)
+        self.prev_action = bool(prev_action)
+        self.size_range = None
+        if size_range is not None:
+            lo, hi = (int(v) for v in size_range)
+            if lo % 2 == 0 or hi % 2 == 0 or lo < 5 or hi < lo:
+                raise ValueError(f"size_range must be odd, >= 5 and ordered, got {size_range}")
+            if n_train_mazes > 0:
+                raise ValueError("size_range needs procedural layouts (n_train_mazes = 0)")
+            self.size_range = (lo, hi)
         self.obs_window = obs_window
         self.min_food_dist = min_food_dist
         self.n_train_mazes = n_train_mazes
@@ -117,31 +144,38 @@ class AntMazeEnv(gym.Env):
         self.gamma = gamma
         self.render_mode = render_mode
 
-        n_rooms = ((width - 1) // 2) * ((height - 1) // 2)
-        self.n_free = 2 * n_rooms - 1  # perfect maze: rooms + (rooms - 1) passages
         # (braided mazes have a few more free cells; max_steps is kept at the
         # perfect-maze value so budgets stay comparable across braid levels)
-        self.max_steps = max_steps if max_steps is not None else 6 * self.n_free
+        self._max_steps_cfg = max_steps
+        self._set_size(width, height)
 
         self.obs_size = 2 * obs_window + 1
+        self.n_channels = 3 + int(self.visited_channel) + (4 if self.prev_action else 0)
         self.action_space = spaces.Discrete(4)
         self.observation_space = spaces.Box(
-            0.0, 1.0, shape=(3, self.obs_size, self.obs_size), dtype=np.float32
+            0.0, 1.0, shape=(self.n_channels, self.obs_size, self.obs_size), dtype=np.float32
         )
-        self._maze_cache: dict[int, np.ndarray] = {}
+        self._maze_cache: dict[tuple, np.ndarray] = {}
         self._pool = (seeds_in_split(n_train_mazes, maze_seed_base, "train", width, height,
                                      maze_algorithm, braid) if n_train_mazes > 0 else None)
 
     # ------------------------------------------------------------------ utils
+    def _set_size(self, width: int, height: int) -> None:
+        self.width, self.height = width, height
+        n_rooms = ((width - 1) // 2) * ((height - 1) // 2)
+        self.n_free = 2 * n_rooms - 1  # perfect maze: rooms + (rooms - 1) passages
+        self.max_steps = self._max_steps_cfg if self._max_steps_cfg is not None else 6 * self.n_free
+
     def _maze(self, seed: int) -> np.ndarray:
-        if seed not in self._maze_cache:
+        key = (seed, self.width, self.height)
+        if key not in self._maze_cache:
             if len(self._maze_cache) > 4096:
                 self._maze_cache.clear()
             rng = np.random.default_rng(seed)
-            self._maze_cache[seed] = generate_maze(
+            self._maze_cache[key] = generate_maze(
                 self.width, self.height, rng, self.maze_algorithm, self.braid
             )
-        return self._maze_cache[seed]
+        return self._maze_cache[key]
 
     def _sample_maze_seed(self) -> int:
         if self._pool is not None:
@@ -161,6 +195,13 @@ class AntMazeEnv(gym.Env):
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
         options = options or {}
+        if "size" in options:
+            self._set_size(*(int(v) for v in options["size"]))
+        elif self.size_range is not None and "maze_seed" not in options:
+            sizes = np.arange(self.size_range[0], self.size_range[1] + 1, 2)
+            self._set_size(int(self.np_random.choice(sizes)), int(self.np_random.choice(sizes)))
+        else:
+            self._set_size(self.base_width, self.base_height)
         self.maze_seed = int(options.get("maze_seed", self._sample_maze_seed()))
         self.grid = self._maze(self.maze_seed)
 
@@ -178,6 +219,10 @@ class AntMazeEnv(gym.Env):
         self.step_count = 0
         self.wall_hits = 0
         self.visit_counts = {self.agent_pos: 1}
+        self.last_action = None
+        if self.visited_channel:
+            self._visit_grid = np.zeros(self.grid.shape, dtype=np.float32)
+            self._visit_grid[self.agent_pos] = 1.0
         return self._get_obs(), self._info()
 
     def _get_obs(self) -> np.ndarray:
@@ -185,12 +230,19 @@ class AntMazeEnv(gym.Env):
         ax, ay = self.agent_pos
         # Pad by k with walls so the window can be sliced directly.
         padded = np.pad(self.grid, k, constant_values=1)
-        obs = np.zeros((3, self.obs_size, self.obs_size), dtype=np.float32)
+        obs = np.zeros((self.n_channels, self.obs_size, self.obs_size), dtype=np.float32)
         obs[0] = padded[ax : ax + 2 * k + 1, ay : ay + 2 * k + 1]
         for ch, (ex, ey) in ((1, self.food_pos), (2, self.nest_pos)):
             i, j = ex - ax + k, ey - ay + k
             if 0 <= i < self.obs_size and 0 <= j < self.obs_size:
                 obs[ch, i, j] = 1.0
+        ch = 3
+        if self.visited_channel:
+            vpad = np.pad(self._visit_grid, k, constant_values=0.0)
+            obs[ch] = np.minimum(vpad[ax : ax + 2 * k + 1, ay : ay + 2 * k + 1], 3.0) / 3.0
+            ch += 1
+        if self.prev_action and self.last_action is not None:
+            obs[ch + self.last_action] = 1.0
         return obs
 
     def _info(self, success: bool = False) -> dict:
@@ -214,6 +266,9 @@ class AntMazeEnv(gym.Env):
         self.agent_pos = new
         self.wall_hits += int(hit_wall)
         self.visit_counts[new] = self.visit_counts.get(new, 0) + 1
+        self.last_action = int(action)
+        if self.visited_channel and not hit_wall:
+            self._visit_grid[new] += 1.0   # arrivals only: bumping a wall is not a visit
 
         success = new == self.food_pos
         reward = -rc["step_penalty"]

@@ -16,6 +16,10 @@ env:
   maze_seed_base: 0
   maze_algorithm: dfs      # dfs | prim
   braid: 0.0               # P(dead end is opened) -> loops; 0 = perfect maze
+  visited_channel: false   # +1 observation channel: own visit counts in the window
+  prev_action: false       # +4 observation channels: one-hot previous action
+  size_range: null         # [lo, hi] odd: training mazes get random width/height in this
+                           # range (needs n_train_mazes: 0); evaluation is always width x height
   reward:
     preset: pbrs           # sparse | pbrs | legacy (see ants_rl/env.py)
 

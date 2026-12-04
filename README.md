@@ -60,9 +60,14 @@ succeeds 24% of the time and the hand-coded right-hand wall follower 100%
   potential-based shaping reaches 75%, against 55% for a sparse reward with step
   cost. The original v0 reward (ad-hoc wall, revisit and Manhattan terms) reaches
   only 31%, and 4% with the deterministic policy.
+- **Field of view.** Shrinking the view from 7×7 to 5×5 to 3×3 lowers success
+  from 75% to 61% to 49%.
 - **Still far from systematic exploration.** The best learned path efficiency
   (SPL 0.40) is below the wall follower's 0.64, and success drops to about 30%
   on unseen 21×21 mazes.
+- **But more robust to loops.** On mazes with loops (never seen in training)
+  the wall follower falls from 100% to 51%, while the frame-stack agent rises
+  to 85% and the LSTM to 86%.
 
 Full tables with 95% bootstrap confidence intervals: `paper/tables/`,
 `results/*/summary.csv`. Regenerate everything with `python scripts/aggregate.py`.
@@ -179,6 +184,7 @@ results, for paired statistics).
 | Observation | `(3, 7, 7)` binary: wall / food / nest, egocentric, out-of-bounds = wall |
 | Actions | up, right, down, left. A move into a wall leaves the agent in place |
 | Episode | starts at the nest; ends on reaching the food or after 294 steps (6 × free cells) |
+| Optional inputs (off by default) | `env.visited_channel`: +1 channel with the ant's own visit counts in its window. `env.prev_action`: +4 channels, one-hot previous action. `env.size_range: [lo, hi]`: random odd width/height per training episode (evaluation is always on the fixed `width`×`height`) |
 | Layouts | `n_train_mazes: N` → a fixed pool of N layouts; `0` → a fresh layout every episode. Nest and food are re-sampled every episode. Each layout is assigned to a train or test split by a hash of the layout itself (1 in 10 is test); training never uses test layouts and held-out evaluation uses only test layouts |
 
 Reward presets (`env.reward.preset`):
@@ -233,6 +239,7 @@ cd paper && latexmk -pdf main.tex
 | `reward` | reward {sparse, pbrs, legacy} × train layouts {8, ∞}, frame stack | 30 |
 | `window` | window radius {1, 2, 3} (3×3 to 7×7 view), frame stack, ∞ layouts | 15 |
 | `memory_size` | LSTM hidden units {1, 2, 4, 8, 64}, ∞ layouts | 25 |
+| `explore` | frame stack, ∞ layouts: baseline vs. +visit-count channel, +previous action, mixed maze sizes (7–15), all three. Evaluated on 11, 15, 21, 31 (`scripts/analyze_explore.py`) | 25 |
 | `braid` (optional) | train on braided mazes (`env.braid=0.5`), memory {stack, lstm} | 6 (3 seeds) |
 
 **Compute.** Every run is 2M env steps (chosen by a pilot; see the paper).
@@ -291,7 +298,7 @@ experimental/      untested Phase-2 prototypes (pheromones, comms)
 
 - [x] v0.2: bug fixes, reproducible pipeline, held-out evaluation, baselines
 - [x] Main grid (memory × training mazes, 80 runs) and reward ablation (30 runs)
-- [ ] Field-of-view experiment (`window.yaml`, 15 runs)
+- [x] Field-of-view experiment (`window.yaml`, 15 runs) and loop test (`eval_braid.py`)
 - [ ] Preprint draft and `v0.2.0` release with a Zenodo DOI
 - [ ] Phase 2: multi-ant foraging with shared pheromone trails (`experimental/colony/`, pilot does not learn yet)
 
@@ -308,15 +315,16 @@ colony README for the pilot command, assumptions, and limitations.
 GitHub's "Cite this repository" button uses [`CITATION.cff`](CITATION.cff).
 
 ```bibtex
-@misc{bishwaswarup2026antsrl,
-  author       = {Bishwaswarup},
+@misc{nayak2026antsrl,
+  author       = {Nayak, Bishwaswarup},
   title        = {Memory, Layout Diversity and Reward Shaping in Partially Observable
                   Maze Foraging: A Reproducible Small-Scale Study},
   year         = {2026},
   howpublished = {\url{https://github.com/Bishwaswarup/ANTS_RL}},
+  doi          = {10.5281/zenodo.23414928},
   note         = {Preprint}
 }
 ```
 
-**Author:** Bishwaswarup, Department of Physics, Indian Institute
+**Author:** Bishwaswarup Nayak, Department of Physics, Indian Institute
 of Science, Bangalore. Licensed under MIT.

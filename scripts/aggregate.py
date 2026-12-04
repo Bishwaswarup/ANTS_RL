@@ -111,7 +111,19 @@ def latex_table(summ: pd.DataFrame, exp: str, cols: list[str]) -> str:
         if c == "n_train_mazes":
             return pool_label(v)
         return str(v)
-    for key in sorted(piv, key=lambda k: tuple(str(x) for x in k)):
+    def order(k):
+        out = []
+        for c, v in zip(cols, k):
+            if c == "memory":
+                out.append(list(MEM_STYLE).index(v) if v in MEM_STYLE else 9)
+            elif c == "n_train_mazes":
+                out.append(float("inf") if int(v) == 0 else int(v))
+            elif c == "reward":
+                out.append(["sparse", "pbrs", "legacy"].index(v) if v in ("sparse", "pbrs", "legacy") else 9)
+            else:
+                out.append(v if isinstance(v, (int, float)) else str(v))
+        return tuple(out)
+    for key in sorted(piv, key=order):
         d = piv[key]
         st, de = d.get("stochastic"), d.get("deterministic")
         lines.append(" & ".join(fmtkey(c, v) for c, v in zip(cols, key)) + " & "
@@ -260,7 +272,8 @@ def fig_bars(summ, out_stem: Path, group: str, sub: str, baselines=None, mode="s
     """Grouped bars: x = ``group`` values, bars = ``sub`` values; success and SPL panels."""
     import matplotlib.pyplot as plt
     s = summ[(summ.set == "heldout") & (summ["mode"] == mode)]
-    groups = sorted(s[group].unique(), key=str)
+    rank = {"sparse": 0, "pbrs": 1, "legacy": 2}
+    groups = sorted(s[group].unique(), key=lambda v: (rank.get(v, 9), str(v)))
     subs = sorted(s[sub].unique(), key=lambda v: (v == 0, v) if sub == "n_train_mazes" else str(v))
     palette = ["#2a78d6", "#eb6834", "#1baf7a"]
     hatches = ["", "//", ".."]
@@ -275,8 +288,9 @@ def fig_bars(summ, out_stem: Path, group: str, sub: str, baselines=None, mode="s
                 r = r.iloc[0]
                 x = i + (j - (len(subs) - 1) / 2) * w
                 ax.bar(x, r[metric], w * 0.92, color=palette[j % 3], hatch=hatches[j % 3],
-                       edgecolor="white", lw=0, label=pool_label(sv) if (sub == "n_train_mazes" and i == 0)
-                       else (str(sv) if i == 0 else None))
+                       edgecolor="white", lw=0, label=None if i else (pool_label(sv) if sub == "n_train_mazes" else
+                                            MEM_STYLE.get(sv, {}).get("label", str(sv))
+                                            if sub == "memory" else str(sv)))
                 ax.errorbar(x, r[metric], yerr=[[r[metric] - r[metric + "_lo"]], [r[metric + "_hi"] - r[metric]]],
                             color=INK, lw=1, capsize=2)
         if metric == "success_rate":

@@ -1,0 +1,24 @@
+# E5 - Can richer inputs and size-diverse training fix systematic exploration?
+# Frame-stack PPO, fresh maze every episode, pbrs reward, 2M steps. One factor at
+# a time against the unchanged baseline, plus all three together:
+#   base      the main-grid setting (stack, inf layouts)
+#   visited   + egocentric visit-count channel (a map of where the ant has been)
+#   prevact   + one-hot previous action (a heading)
+#   sizes     train on random odd width/height in [7, 15] instead of always 11x11
+#   all       visited + prevact + sizes
+# 5 conditions x 5 seeds = 25 runs (~35 min each; ~3.5 h with --jobs 4 on 8 cores).
+# Every run is evaluated on held-out 11x11 mazes and zero-shot on 15, 21 and 31
+# (15 is the edge of the training range; 21 and 31 are extrapolation).
+name: explore
+seeds: [0, 1, 2, 3, 4]
+fixed:
+  env.reward.preset: pbrs
+  env.n_train_mazes: 0
+  agent.memory: stack
+  eval.transfer_sizes: [15, 21, 31]
+variants:
+  - {tag: base,    env.visited_channel: false, env.prev_action: false}
+  - {tag: visited, env.visited_channel: true,  env.prev_action: false}
+  - {tag: prevact, env.visited_channel: false, env.prev_action: true}
+  - {tag: sizes,   env.visited_channel: false, env.prev_action: false, env.size_range: [7, 15]}
+  - {tag: all,     env.visited_channel: true,  env.prev_action: true,  env.size_range: [7, 15]}

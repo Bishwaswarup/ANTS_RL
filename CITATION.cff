@@ -3,12 +3,14 @@ message: "If you use this software, please cite it as below."
 title: "ANTS-RL: Memory, Layout Diversity and Reward Shaping in Partially Observable Maze Foraging"
 type: software
 authors:
-  - given-names: Bishwaswarup
+  - family-names: Nayak
+    given-names: Bishwaswarup
     affiliation: "Department of Physics, Indian Institute of Science, Bangalore, India"
     email: bishwaswarup@iisc.ac.in
 repository-code: "https://github.com/Bishwaswarup/ANTS_RL"
 license: MIT
 version: 0.2.0
+doi: 10.5281/zenodo.23414928
 keywords:
   - reinforcement learning
   - PPO

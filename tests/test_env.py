@@ -164,3 +164,87 @@ def test_frame_stacker_matches_sb3():
             break
         st.push(0, raw._get_obs())
         assert np.array_equal(o[0], st.buf[0])
+
+
+# ------------------------------------------------- observation extras / sizes
+def test_extras_off_by_default_keep_obs_shape():
+    env = AntMazeEnv()
+    assert env.observation_space.shape == (3, 7, 7)
+
+
+def test_visited_channel_counts_arrivals_not_bumps():
+    env = AntMazeEnv(visited_channel=True, obs_window=2)
+    assert env.observation_space.shape == (4, 5, 5)
+    obs, _ = env.reset(seed=0, options={"maze_seed": 3, "placement_seed": 3})
+    k = env.obs_window
+    assert obs[3, k, k] == pytest.approx(1 / 3)           # start cell counts once
+    assert obs[3][obs[0] == 1].sum() == 0                  # walls are never "visited"
+    # bump into walls: nothing changes
+    for a in range(4):
+        x, y = env.agent_pos
+        dx, dy = ((0, -1), (1, 0), (0, 1), (-1, 0))[a]
+        if env.grid[x + dx, y + dy] == 1:
+            obs, *_ = env.step(a)
+            assert obs[3, k, k] == pytest.approx(1 / 3)
+            break
+    # walk out and back: start cell now visited twice, seen from the neighbour cell
+    for a in range(4):
+        x, y = env.agent_pos
+        dx, dy = ((0, -1), (1, 0), (0, 1), (-1, 0))[a]
+        if env.grid[x + dx, y + dy] == 0:
+            env.step(a)
+            obs, *_ = env.step((a + 2) % 4)
+            break
+    assert obs[3, k, k] == pytest.approx(2 / 3)
+    assert obs[3].max() <= 1.0
+
+
+def test_prev_action_one_hot():
+    env = AntMazeEnv(prev_action=True)
+    assert env.observation_space.shape == (7, 7, 7)
+    obs, _ = env.reset(seed=0)
+    assert obs[3:].sum() == 0                              # nothing before the first step
+    for a in (2, 0, 1):
+        obs, *_ = env.step(a)
+        assert obs[3 + a].min() == 1.0 and obs[3:].sum() == 7 * 7  # one plane, all ones
+
+
+def test_both_extras_channel_layout():
+    env = AntMazeEnv(visited_channel=True, prev_action=True)
+    assert env.observation_space.shape == (8, 7, 7)
+    env.reset(seed=0)
+    obs, *_ = env.step(1)
+    assert obs[4 + 1].min() == 1.0 and obs[4:].sum() == 49 and obs[3].max() > 0
+
+
+def test_size_range_samples_sizes_but_pinned_episodes_do_not():
+    env = AntMazeEnv(size_range=(7, 15))
+    env.reset(seed=0)
+    shapes = set()
+    for _ in range(60):
+        env.reset()
+        shapes.add(env.grid.shape)
+        assert env.grid.shape == (env.width, env.height)
+        assert env.max_steps == 6 * (2 * ((env.width - 1) // 2) * ((env.height - 1) // 2) - 1)
+        assert all(s % 2 == 1 and 7 <= s <= 15 for s in env.grid.shape)
+    assert len(shapes) > 10
+    env.reset(options={"maze_seed": 5, "placement_seed": 5})
+    assert env.grid.shape == (11, 11)                      # evaluation is never random-size
+    env.reset(options={"maze_seed": 5, "placement_seed": 5, "size": (9, 13)})
+    assert env.grid.shape == (9, 13)
+
+
+def test_size_range_env_is_playable_and_validated():
+    env = AntMazeEnv(size_range=(7, 11), visited_channel=True, prev_action=True)
+    env.reset(seed=1)
+    done = False
+    n = 0
+    while not done and n < 2000:
+        _, _, term, trunc, _ = env.step(env.action_space.sample())
+        done = term or trunc
+        n += 1
+    assert done
+    with pytest.raises(ValueError):
+        AntMazeEnv(size_range=(6, 12))
+    with pytest.raises(ValueError):
+        AntMazeEnv(size_range=(7, 11), n_train_mazes=4)
